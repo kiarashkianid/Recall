@@ -17,10 +17,6 @@ import tkinter as tk
 from tkinter import filedialog, messagebox
 from datetime import datetime
 
-from journal_os import db
-from journal_os import vector_store
-from journal_os import ai_summary
-from journal_os import pdf_export
 from journal_os.config import BG, FG, FG_DIM, FG_AMBER, FG_ERR, BORDER, F_HEADING, F_SMALL
 from ui.widgets import (
     make_button, make_label, make_entry,
@@ -63,7 +59,7 @@ class Screens:
 
         # Show vector store status
         try:
-            n = vector_store.collection_size()
+            n = self.app.vector_index_size()
             vec_msg = f"{n} journal embeddings indexed"
         except Exception:
             vec_msg = "AI search is not configured yet"
@@ -117,33 +113,24 @@ class Screens:
             date    = date_e.get().strip()
             content = content_t.get("1.0", "end").strip()
 
-            if not all([title, date, content]):
-                self._status("Please fill in the title, date, and entry.", err=True)
-                return
             try:
-                datetime.strptime(date, "%Y-%m-%d")
-            except ValueError:
-                self._status("Date must use YYYY-MM-DD.", err=True)
+                self._status("Saving entry...")
+                result = self.app.save_entry(title, content, date)
+            except ValueError as ex:
+                self._status(str(ex), err=True)
                 return
-
-            try:
-                # Save to PostgreSQL and get the new row's id
-                new_id = db.insert_entry_returning_id(title, content, date)
             except Exception as ex:
                 self._status(f"Could not save entry: {ex}", err=True)
                 return
 
-            try:
-                # Immediately embed into ChromaDB
-                self._status("Saving and preparing AI search...")
-                vector_store.upsert_entry(new_id, title, content, date)
-                self._status(f"Entry saved and indexed (id={new_id})")
-            except Exception as ex:
-                self._status(f"Entry saved; AI indexing skipped: {ex}", err=True)
+            if result.indexed:
+                self._status(f"Entry saved and indexed (id={result.entry_id})")
+            else:
+                self._status(f"Entry saved; AI indexing skipped: {result.warning}", err=True)
                 messagebox.showwarning(
                     "Embedding Skipped",
                     "The entry was saved to PostgreSQL, but semantic embedding failed.\n\n"
-                    f"{ex}"
+                    f"{result.warning}"
                 )
 
             self.show_home()
@@ -166,19 +153,19 @@ class Screens:
         out.pack(fill="both", expand=True, pady=(0, 10))
 
         try:
-            rows = db.fetch_all_entries()
+            entries = self.app.list_entries()
 
-            if not rows:
+            if not entries:
                 out.insert("end", "\n  No entries yet.\n")
                 self._status("0 entries in database")
             else:
-                for title, content, date in rows:
+                for entry in entries:
                     out.insert("end",
-                        f"\n  {date}  |  {title}\n"
+                        f"\n  {entry.date_text}  |  {entry.title}\n"
                         f"  {'-'*64}\n"
-                        f"  {content}\n"
+                        f"  {entry.content}\n"
                     )
-                self._status(f"{len(rows)} entr{'y' if len(rows) == 1 else 'ies'} found")
+                self._status(f"{len(entries)} entr{'y' if len(entries) == 1 else 'ies'} found")
 
         except Exception as ex:
             out.insert("end", f"\n  Could not load entries: {ex}")
@@ -273,7 +260,7 @@ class Screens:
 
     def _run_summary_ai(self) -> None:
         try:
-            result = ai_summary.generate_summary()
+            result = self.app.generate_reflection()
             self._summary_text = result
             self._push_output(result, is_summary=True)
         except Exception as ex:
@@ -311,7 +298,7 @@ class Screens:
 
     def _run_qa_ai(self, question: str) -> None:
         try:
-            answer = ai_summary.answer_question(question)
+            answer = self.app.answer_question(question)
             output = f"Q: {question}\n\n{'-'*60}\n\n{answer}"
             self._push_output(output, is_summary=False)
         except Exception as ex:
@@ -359,7 +346,7 @@ class Screens:
             return
 
         try:
-            pdf_export.export_summary_pdf(self._summary_text, path)
+            self.app.export_summary_pdf(self._summary_text, path)
             self._status(f"PDF saved: {path}")
             messagebox.showinfo("Export Complete", f"Summary saved to:\n{path}")
         except ImportError as ex:

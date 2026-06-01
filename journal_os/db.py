@@ -5,9 +5,12 @@ All PostgreSQL interactions: connection, schema setup, and CRUD queries.
 No UI or business logic lives here.
 """
 
-import psycopg2
 from datetime import datetime, timedelta
+
+import psycopg2
+
 from .config import DB_CONFIG
+from .domain import JournalEntry, NewJournalEntry
 
 
 # ──────────────────────────────────────────────
@@ -17,6 +20,16 @@ from .config import DB_CONFIG
 def get_connection():
     """Return a live psycopg2 connection using DB_CONFIG."""
     return psycopg2.connect(**DB_CONFIG)
+
+
+def _entry_from_row(row: tuple) -> JournalEntry:
+    entry_id, title, content, journal_date = row
+    return JournalEntry(
+        id=entry_id,
+        title=title,
+        content=content,
+        journal_date=journal_date,
+    )
 
 
 # ──────────────────────────────────────────────
@@ -177,3 +190,35 @@ def fetch_last_week_entries() -> str | None:
         return None
 
     return "\n\n".join(f"[{row[0]}]\n{row[1]}" for row in rows)
+
+
+class PostgresJournalRepository:
+    """PostgreSQL adapter for journal persistence."""
+
+    def setup_schema(self) -> None:
+        setup_schema()
+
+    def add_entry(self, entry: NewJournalEntry) -> int:
+        return insert_entry_returning_id(
+            entry.title,
+            entry.content,
+            str(entry.journal_date),
+        )
+
+    def list_entries(self) -> list[JournalEntry]:
+        rows = fetch_all_entries()
+        return [
+            JournalEntry(
+                id=None,
+                title=title,
+                content=content,
+                journal_date=journal_date,
+            )
+            for title, content, journal_date in rows
+        ]
+
+    def list_entries_with_ids(self) -> list[JournalEntry]:
+        return [_entry_from_row(row) for row in fetch_all_entries_with_ids()]
+
+    def list_recent_entries(self, limit: int) -> list[JournalEntry]:
+        return [_entry_from_row(row) for row in fetch_recent_entries_with_ids(limit)]
