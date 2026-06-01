@@ -15,6 +15,7 @@ Usage:
 
 import chromadb
 from chromadb.utils.embedding_functions import OpenAIEmbeddingFunction
+
 from .config import (
     OPENAI_API_KEY,
     OPENAI_EMBEDDING_MODEL,
@@ -22,6 +23,7 @@ from .config import (
     CHROMA_COLLECTION,
     RAG_TOP_K,
 )
+from .domain import JournalEntry
 
 
 # ──────────────────────────────────────────────
@@ -175,3 +177,32 @@ def format_hits(hits: list[dict]) -> str:
 def collection_size() -> int:
     """Return the number of embedded documents currently in the collection."""
     return _get_collection().count()
+
+
+class ChromaVectorIndex:
+    """ChromaDB adapter for semantic indexing and retrieval."""
+
+    def upsert_entry(self, entry: JournalEntry) -> None:
+        if entry.id is None:
+            raise ValueError("Cannot index a journal entry without an id.")
+
+        upsert_entry(
+            entry_id=entry.id,
+            title=entry.title,
+            content=entry.content,
+            date=entry.date_text,
+        )
+
+    def sync_entries(self, entries: list[JournalEntry]) -> int:
+        for entry in entries:
+            self.upsert_entry(entry)
+        return len(entries)
+
+    def search(self, question: str) -> list[dict]:
+        return query(question)
+
+    def format_hits(self, hits: list[dict]) -> str:
+        return format_hits(hits)
+
+    def size(self) -> int:
+        return collection_size()

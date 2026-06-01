@@ -35,13 +35,14 @@ Public API
     answer_question()    → freeform Q&A against full journal (str)
 """
 
+from collections.abc import Callable
 from html import escape
 
 from crewai import Agent, Task, Crew
 from crewai.tools import tool
-from . import db
-from . import vector_store
+
 from .config import OPENAI_LLM_MODEL
+from .domain import JournalEntry
 
 
 SUMMARY_ENTRY_LIMIT = 12
@@ -53,23 +54,25 @@ ENTRY_CHAR_LIMIT = 1800
 #  RAG TOOL  (shared by both public functions)
 # ──────────────────────────────────────────────
 
-@tool("search_journal")
-def search_journal(query: str) -> str:
-    """
-    Semantic search over all personal journal entries.
-    Use this tool to retrieve entries relevant to a specific topic,
-    theme, emotion, or question before writing any analysis.
+def _make_search_tool(search_journal: Callable[[str], str]):
+    @tool("search_journal")
+    def search_journal_tool(query: str) -> str:
+        """
+        Semantic search over all personal journal entries.
+        Use this tool to retrieve entries relevant to a specific topic,
+        theme, emotion, or question before writing any analysis.
 
-    Args:
-        query: A focused natural-language question or topic phrase,
-               e.g. 'key events and accomplishments this week' or
-               'moments of anxiety or self-doubt'.
+        Args:
+            query: A focused natural-language question or topic phrase,
+                   e.g. 'key events and accomplishments this week' or
+                   'moments of anxiety or self-doubt'.
 
-    Returns:
-        The most semantically relevant journal excerpts as plain text.
-    """
-    hits = vector_store.query(query)
-    return vector_store.format_hits(hits)
+        Returns:
+            The most semantically relevant journal excerpts as plain text.
+        """
+        return search_journal(query)
+
+    return search_journal_tool
 
 
 def _clip_text(text: str, limit: int) -> str:
@@ -83,16 +86,16 @@ def _clip_text(text: str, limit: int) -> str:
     return f"{head}\n...[middle trimmed for length]...\n{tail}"
 
 
-def _format_summary_context(rows: list[tuple]) -> str:
+def _format_summary_context(entries: list[JournalEntry]) -> str:
     """Format recent entries as tagged evidence for the summary prompt."""
     blocks = []
     total = 0
 
-    for entry_id, title, content, date in reversed(rows):
-        body = _clip_text(str(content), ENTRY_CHAR_LIMIT)
+    for entry in reversed(entries):
+        body = _clip_text(str(entry.content), ENTRY_CHAR_LIMIT)
         block = (
-            f'<entry id="{entry_id}" date="{date}" '
-            f'title="{escape(str(title), quote=True)}">\n'
+            f'<entry id="{entry.id}" date="{entry.date_text}" '
+            f'title="{escape(str(entry.title), quote=True)}">\n'
             f"{escape(body, quote=False)}\n"
             "</entry>"
         )
@@ -108,7 +111,7 @@ def _format_summary_context(rows: list[tuple]) -> str:
 #  AGENT FACTORY
 # ──────────────────────────────────────────────
 
-def _make_analyst(use_search: bool = True) -> Agent:
+def _make_analyst(search_tool=None) -> Agent:
     return Agent(
         role="Personal Journal Analyst",
         goal=(
@@ -122,7 +125,7 @@ def _make_analyst(use_search: bool = True) -> Agent:
             "never diagnose, moralise, or invent facts. Every useful claim "
             "must be grounded in a specific journal entry."
         ),
-        tools=[search_journal] if use_search else [],
+        tools=[search_tool] if search_tool else [],
         llm=OPENAI_LLM_MODEL,
         verbose=False,
     )
@@ -177,7 +180,11 @@ End with one thoughtful question that follows from the evidence.
 """
 
 
-def generate_summary() -> str:
+def generate_summary(
+    recent_entries: list[JournalEntry],
+    search_available: bool,
+    search_journal: Callable[[str], str],
+) -> str:
     """
     Run the RAG-agentic weekly analysis.
 
@@ -191,16 +198,10 @@ def generate_summary() -> str:
         RuntimeError: If no journal entries exist.
         Exception:    Propagated from CrewAI / OpenAI on failure.
     """
-    recent_entries = db.fetch_recent_entries_with_ids(SUMMARY_ENTRY_LIMIT)
     if not recent_entries:
         raise RuntimeError(
             "No journal entries found. Add an entry first, then generate a reflection."
         )
-
-    try:
-        search_available = vector_store.collection_size() > 0
-    except Exception:
-        search_available = False
 
     search_guidance = (
         "You may use search_journal for one or two targeted checks only when "
@@ -217,7 +218,8 @@ def generate_summary() -> str:
         search_guidance=search_guidance,
     )
 
-    analyst = _make_analyst(use_search=search_available)
+    search_tool = _make_search_tool(search_journal) if search_available else None
+    analyst = _make_analyst(search_tool=search_tool)
     task    = Task(
         description=prompt,
         expected_output=(
@@ -251,7 +253,7 @@ Instructions:
 """
 
 
-def answer_question(question: str) -> str:
+def answer_question(question: str, search_journal: Callable[[str], str]) -> str:
     """
     Answer a freeform question about the journal using RAG.
 
@@ -269,12 +271,7 @@ def answer_question(question: str) -> str:
         RuntimeError: If the vector store is empty.
         Exception:    Propagated from CrewAI / OpenAI on failure.
     """
-    if vector_store.collection_size() == 0:
-        raise RuntimeError(
-            "The vector store is empty. Add some journal entries first."
-        )
-
-    analyst = _make_analyst()
+    analyst = _make_analyst(search_tool=_make_search_tool(search_journal))
     task    = Task(
         description=_QA_PROMPT.format(question=question),
         expected_output=(
@@ -286,3 +283,26 @@ def answer_question(question: str) -> str:
     crew   = Crew(agents=[analyst], tasks=[task], verbose=False)
     result = crew.kickoff()
     return str(result).strip()
+
+
+class CrewAIReflectionEngine:
+    """CrewAI adapter for journal reflection and Q&A."""
+
+    def generate_summary(
+        self,
+        recent_entries: list[JournalEntry],
+        search_available: bool,
+        search_journal: Callable[[str], str],
+    ) -> str:
+        return generate_summary(
+            recent_entries=recent_entries,
+            search_available=search_available,
+            search_journal=search_journal,
+        )
+
+    def answer_question(
+        self,
+        question: str,
+        search_journal: Callable[[str], str],
+    ) -> str:
+        return answer_question(question=question, search_journal=search_journal)

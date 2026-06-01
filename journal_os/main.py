@@ -12,8 +12,7 @@ Startup sequence:
 import tkinter as tk
 from tkinter import messagebox
 
-from . import db
-from . import vector_store
+from .composition import build_application
 from .config import BG, WIN_W, WIN_H
 from ui.chrome  import AppChrome
 from ui.screens import Screens
@@ -28,6 +27,7 @@ class JournalApp(AppChrome, Screens):
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
+        self.app = build_application()
         self.root.title("Recall Journal")
         self.root.configure(bg=BG)
         self.root.resizable(False, False)
@@ -39,7 +39,7 @@ class JournalApp(AppChrome, Screens):
 
     def _init_db(self) -> None:
         try:
-            db.setup_schema()
+            self.app.initialize_storage()
         except Exception as ex:
             messagebox.showerror(
                 "Database Error",
@@ -53,9 +53,7 @@ class JournalApp(AppChrome, Screens):
         Runs synchronously before the window opens (usually < 1 s).
         """
         try:
-            entries = db.fetch_all_entries_with_ids()
-            if entries:
-                vector_store.sync_from_postgres(entries)
+            self.app.sync_vector_index()
         except Exception as ex:
             # Non-fatal: the app still works, RAG features will warn separately
             print(f"[vector sync] warning: {ex}")

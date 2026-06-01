@@ -141,3 +141,10 @@ def export_summary_pdf(summary_text: str, output_path: str) -> None:
     ))
 
     doc.build(story)
+
+
+class ReportLabPdfExporter:
+    """ReportLab adapter for summary PDF export."""
+
+    def export_summary(self, summary_text: str, output_path: str) -> None:
+        export_summary_pdf(summary_text, output_path)
